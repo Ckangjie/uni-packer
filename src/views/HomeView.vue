@@ -248,6 +248,10 @@ const isConfigSaved = computed(() => {
 
 const canBuild = computed(() => {
   if (packConfig.isUniApp === false) return false
+  if (packConfig.packType === 'wgt') {
+    if (packConfig.isUniAppX && !packConfig.isVapor) return false
+    return Boolean(packConfig.projectDir?.trim())
+  }
   const effectiveKeyPassword = packConfig.keyPassword?.trim() || packConfig.storePassword?.trim()
   const isAppKeyReady = packConfig.isUniAppX ? true : Boolean(packConfig.appKey?.trim())
   return Boolean(
@@ -634,7 +638,7 @@ async function onOpenDistDir(customPath = '') {
       targetDir = packConfig.projectDir
         ? (isCustomBase ? `${packConfig.projectDir}\\unpackage\\debug` : `${packConfig.projectDir}\\dist`)
         : ''
-    } else if (targetDir.toLowerCase().endsWith('.apk')) {
+    } else if (targetDir.toLowerCase().endsWith('.apk') || targetDir.toLowerCase().endsWith('.wgt')) {
       const lastSlash = Math.max(targetDir.lastIndexOf('/'), targetDir.lastIndexOf('\\'))
       if (lastSlash > 0) {
         targetDir = targetDir.slice(0, lastSlash)
@@ -664,7 +668,7 @@ function onCopyErrorLog() {
 function tryRecoverResultFromLog() {
   if (buildResult.value) return
   const text = workbenchViewRef.value?.terminalRef?.getLogText?.() ?? ''
-  const match = text.match(/APK 文件已输出:\s*([^\r\n]+)/)
+  const match = text.match(/(?:APK 文件已输出|WGT 热更新包已输出):\s*([^\r\n]+)/)
   if (match && match[1]) {
     const outPath = match[1].trim()
     isBuilding.value = false
@@ -683,37 +687,45 @@ async function onStartBuild() {
     showToast('⚠️ 请先选择目标 uni-app 工程目录')
     return
   }
-  if (!packConfig.packageName?.trim()) {
-    showToast('⚠️ 打包必须设置应用包名 (PackageName)')
+  const isWgt = packConfig.packType === 'wgt'
+  if (isWgt && packConfig.isUniAppX && !packConfig.isVapor) {
+    showToast('⚠️ uni-app x 仅 Vapor 蒸汽模式支持 WGT 热更新包')
     return
   }
-  if (!packConfig.appKey?.trim()) {
-    showToast('⚠️ 打包必须设置 DCloud 离线 AppKey')
-    return
-  }
-  if (!packConfig.storeFile?.trim()) {
-    showToast('⚠️ 打包必须提供签名证书文件')
-    return
-  }
-  if (!packConfig.storePassword?.trim()) {
-    showToast('⚠️ 打包必须提供证书密码')
-    return
-  }
-  if (!packConfig.keyAlias?.trim()) {
-    showToast('⚠️ 打包必须提供证书别名')
-    return
-  }
-  if (!packConfig.keyPassword?.trim()) {
-    if (packConfig.storePassword?.trim()) {
-      packConfig.keyPassword = packConfig.storePassword.trim()
-    } else {
-      showToast('⚠️ 打包必须提供别名密码')
+
+  if (!isWgt) {
+    if (!packConfig.packageName?.trim()) {
+      showToast('⚠️ 打包必须设置应用包名 (PackageName)')
       return
     }
-  }
-  if (!packConfig.sha1?.trim()) {
-    showToast('⚠️ 打包必须提供证书 SHA1 指纹（请先校验证书）')
-    return
+    if (!packConfig.isUniAppX && !packConfig.appKey?.trim()) {
+      showToast('⚠️ 打包必须设置 DCloud 离线 AppKey')
+      return
+    }
+    if (!packConfig.storeFile?.trim()) {
+      showToast('⚠️ 打包必须提供签名证书文件')
+      return
+    }
+    if (!packConfig.storePassword?.trim()) {
+      showToast('⚠️ 打包必须提供证书密码')
+      return
+    }
+    if (!packConfig.keyAlias?.trim()) {
+      showToast('⚠️ 打包必须提供证书别名')
+      return
+    }
+    if (!packConfig.keyPassword?.trim()) {
+      if (packConfig.storePassword?.trim()) {
+        packConfig.keyPassword = packConfig.storePassword.trim()
+      } else {
+        showToast('⚠️ 打包必须提供别名密码')
+        return
+      }
+    }
+    if (!packConfig.sha1?.trim()) {
+      showToast('⚠️ 打包必须提供证书 SHA1 指纹（请先校验证书）')
+      return
+    }
   }
   isBuilding.value = true
   buildResult.value = null
@@ -722,9 +734,11 @@ async function onStartBuild() {
   const terminal = workbenchViewRef.value?.terminalRef
   terminal?.clearLog()
   terminal?.appendLog(
-    isCustomBase
-      ? '🚀 启动本地 uni-app 自定义基座打包流水线...\n'
-      : '🚀 启动本地纯原生离线打包流水线...\n',
+    isWgt
+      ? '🔥 启动 WGT 热更新包打包流水线...\n'
+      : (isCustomBase
+        ? '🚀 启动本地 uni-app 自定义基座打包流水线...\n'
+        : '🚀 启动本地纯原生离线打包流水线...\n'),
     'info'
   )
 

@@ -53,9 +53,9 @@
           显示 <code>openjdk version "17.x.x"</code> 即表示配置成功！返回本工作台点击【底层环境检测】即可自动识别。
 
           <div class="guide-sub-heading" style="margin-top: 12px;">📱 其他配套运行环境规范</div>
-          • <b>Android SDK</b>：需包含 Platform 33+ 与 Build-Tools 33.0.2+（可直接在环境检测页一键补全）；<br />
-          • <b>宿主壳工程</b>：协同 <code>uniapp-minimal-shell</code>，内置国内 Gradle 8.7 Wrapper；<br />
-          • <b>前端资源</b>：支持 CLI 命令行编译（<code>build:app-plus</code> / <code>build:app</code> 等），或直接复用 HBuilderX 本地打包导出的离线资源。
+          • <b>Android SDK</b>：传统 uni-app 需 Platform 33+；uni-app x (Vapor 5.39) 需包含 <code>platforms;android-36</code> 与 <code>build-tools;36.0.0</code>；<br />
+          • <b>宿主壳工程（双壳隔离）</b>：传统 uni-app 协同 <code>uniapp-minimal-shell</code>（Gradle 8.x）；uni-app x 协同 <code>uniappx-vapor-shell</code>（Gradle 9.2.1 + Kotlin 2.2.0）；<br />
+          • <b>前端资源</b>：支持 CLI 命令行编译（<code>build:app-plus</code> / <code>build:app</code> 等），或通过 HBuilderX CLI / 本地打包导出资源自动构建。
         </div>
       </details>
 
@@ -100,10 +100,8 @@
           </span>
         </summary>
         <div class="guide-content">
-          • 登录 DCloud 开发者中心，进入对应 AppID 的应用详情；<br />
-          • 进入【各平台信息】→【Android 离线打包 Key】；<br />
-          • 填入本项目提取的<b>应用包名</b>与<b>SHA1 指纹</b>；<br />
-          • 复制获取到的 AppKey 并粘贴至左侧输入框保存。
+          • <b>传统 uni-app（必填）</b>：登录 DCloud 开发者中心，进入对应 AppID 的应用详情 →【各平台信息】→【Android 离线打包 Key】，填入本项目提取的<b>应用包名</b>与<b>SHA1 指纹</b>，复制 AppKey 粘贴保存；<br />
+          • <b>uni-app x / WGT 热更包（可留空）</b>：uni-app x 通过 <code>DCLOUD_UNI_APPID</code> 注入应用标识，WGT 热更新包无需原生签名与 AppKey。
         </div>
       </details>
 
@@ -126,13 +124,49 @@
       <details class="guide-item" :open="guideStates[5]">
         <summary @click.prevent="toggleGuide(5)">
           <span class="summary-label flex items-center gap-1.5">
-            <span class="step-num step-num-warn inline-flex items-center justify-center">6</span>
+            <span class="step-num inline-flex items-center justify-center">6</span>
+            <span>🚀 uni-app x（Vapor 蒸汽模式）与 WGT 热更指南</span>
+          </span>
+        </summary>
+        <div class="guide-content">
+          <div class="guide-sub-heading">📥 官方文档与 Android 原生 SDK</div>
+          <div class="guide-action-row flex flex-wrap gap-2 my-2">
+            <button
+              class="btn btn-secondary btn-sm"
+              @click="handleOpenUrl('https://doc.dcloud.net.cn/uni-app-x/native/download/android.html')"
+            >
+              📦 uni-app x Android SDK 下载页 ↗
+            </button>
+            <button
+              class="btn btn-secondary btn-sm"
+              @click="handleOpenUrl('https://doc.dcloud.net.cn/uni-app-x/native/use/android.html')"
+            >
+              📖 uni-app x 原生集成官方文档 ↗
+            </button>
+          </div>
+
+          <div class="guide-tip-banner">
+            💡 <b>双壳自动切换</b>：选择包含 <code>App.uvue</code> 或 <code>manifest.json → uni-app-x</code> 的工程时，工作台会自动识别为 <b>uni-app x</b> 并切换至独立壳工程 <code>uniappx-vapor-shell</code>，与传统 uni-app 互不干扰。
+          </div>
+
+          • <b>版本严格对齐</b>：下载的 uni-app x Android 离线 SDK 版本号必须与本机 HBuilderX 版本一致（例如 <code>5.39.x</code>），否则易出现运行时闪退或编译异常；<br />
+          • <b>Android 包名获取机制</b>：uni-app x 官方规范不在 <code>manifest.json</code> 中存储 Android 包名，工作台按「工作台项目路径缓存 → HBuilderX 本地云打包记忆 → 鸿蒙 <code>bundleName</code> 预填 → 手动输入」4 级自动提取，且不会污染原项目 <code>manifest.json</code>；<br />
+          • <b>自定义基座规范</b>：Vapor 模式自定义基座自动输出至 <code>unpackage/debug/android_debug_vapor.apk</code>，在 HBuilderX 运行到真机时勾选「使用自定义基座」即可联调；<br />
+          • <b>WGT 热更新包（🔥 WGT）</b>：免 Gradle、免签名证书、秒级输出至 <code>dist/*.wgt</code>。传统 uni-app 采用 ZIP 打包；uni-app x 仅 <b>Vapor 蒸汽模式</b>支持通过 HBuilderX CLI 生成 zstd 格式 WGT（VDOM 模式不支持）。
+        </div>
+      </details>
+
+      <details class="guide-item" :open="guideStates[6]">
+        <summary @click.prevent="toggleGuide(6)">
+          <span class="summary-label flex items-center gap-1.5">
+            <span class="step-num step-num-warn inline-flex items-center justify-center">7</span>
             <span>⚠️ 核心避坑与排错指南</span>
           </span>
         </summary>
         <div class="guide-content guide-content-warn">
-          • <b>AppKey 与证书必须一致</b>：DCloud 后台绑定的包名与 SHA1 必须与本地打包签名证书及应用包名 100% 逐字对应，否则 App 启动会提示 <i>AppKey 与证书或包名不一致</i>；<br />
-          • <b>首次构建说明</b>：首次打包 Gradle Wrapper 会自动下载 Gradle 发行包与 Android 依赖构件，耗时受网速影响；后续再次打包均走本地增量缓存，可在几秒内完成。
+          • <b>AppKey 与证书必须一致</b>：传统 uni-app 在 DCloud 后台绑定的包名与 SHA1 必须与本地打包签名证书及应用包名 100% 逐字对应，否则 App 启动会提示 <i>AppKey 与证书或包名不一致</i>；<br />
+          • <b>WGT 热更新边界</b>：仅限前端页面与 JS/UTS 业务逻辑更新；若修改了 Android 原生权限、新增原生/UTS 插件或升级基座 SDK，必须重新打包完整 APK；<br />
+          • <b>首次构建说明</b>：首次打包 Gradle Wrapper 会自动下载 Gradle 发行包与 Android 依赖构件，耗时受网速影响；后续再次打包均走本地增量缓存，可在十几秒内完成。
         </div>
       </details>
     </div>
@@ -145,7 +179,7 @@ import { openUrlApi } from '@/api/workbench.js'
 
 const emit = defineEmits(['copy'])
 
-const guideStates = ref([true, false, false, false, false, false])
+const guideStates = ref([true, false, false, false, false, false, false])
 
 const isAllExpanded = computed(() => {
   return guideStates.value.every((state) => state === true)

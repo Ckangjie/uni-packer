@@ -1019,6 +1019,34 @@ function isBuildBusy() {
   return true;
 }
 
+function packDirToWgt(sourceDir, wgtTargetPath) {
+  if (!sourceDir || !fs.existsSync(sourceDir)) {
+    throw new Error(`未找到待打包资源目录: ${sourceDir}`);
+  }
+  const destDir = path.dirname(wgtTargetPath);
+  if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
+  if (fs.existsSync(wgtTargetPath)) fs.unlinkSync(wgtTargetPath);
+
+  const tempZip = `${wgtTargetPath}.tmp.zip`;
+  if (fs.existsSync(tempZip)) fs.unlinkSync(tempZip);
+
+  if (process.platform === 'win32') {
+    const escapedSrc = sourceDir.replace(/'/g, "''");
+    const escapedZip = tempZip.replace(/'/g, "''");
+    execSync(
+      `powershell -NoProfile -Command "Compress-Archive -Path '${escapedSrc}\\*' -DestinationPath '${escapedZip}' -Force"`,
+      { stdio: ['pipe', 'pipe', 'pipe'], timeout: 120000 }
+    );
+  } else {
+    execSync(`zip -r "${tempZip}" .`, { cwd: sourceDir, stdio: ['pipe', 'pipe', 'pipe'], timeout: 120000 });
+  }
+
+  if (!fs.existsSync(tempZip)) {
+    throw new Error('WGT 压缩归档失败，未生成输出文件');
+  }
+  fs.renameSync(tempZip, wgtTargetPath);
+}
+
 // ── 打包流水线执行 ──────────────────────────────────────────────────
 async function runBuildPipeline(sender, params) {
   const sendLog = (text, type = 'normal') => {
@@ -1036,8 +1064,10 @@ async function runBuildPipeline(sender, params) {
   }
   recordProjectDir(targetDir);
 
+  const isWgt = Boolean(params?.pack_type === 'wgt' || params?.packType === 'wgt');
+
   const packageName = (params?.package_name || '').trim();
-  if (!packageName) {
+  if (!isWgt && !packageName) {
     sendLog('❌ 未设置应用包名 (PackageName)，打包已终止\n', 'err');
     sender.send('build-done', { success: false, message: '请先设置应用包名再进行打包' });
     ACTIVE_BUILD = null;
@@ -1049,7 +1079,7 @@ async function runBuildPipeline(sender, params) {
   let appid = params?.app_id || '__UNI__CUSTOM';
 
   const manifestPath = findManifestPath(targetDir);
-  if (fs.existsSync(manifestPath)) {
+  if (manifestPath && fs.existsSync(manifestPath)) {
     const json = parseManifestJson(manifestPath);
     if (json?.name) appName = json.name.trim();
     if (json?.versionName) version = json.versionName.trim();
@@ -1059,6 +1089,152 @@ async function runBuildPipeline(sender, params) {
   const projectTypeInfo = detectProjectType(targetDir);
   const isUniAppX = projectTypeInfo.isUniAppX;
   const isVapor = projectTypeInfo.isVapor;
+
+  // ── WGT 热更新包专属流水线（免 Gradle、免证书、不触碰原生壳） ──
+  if (isWgt) {
+    if (isUniAppX && !isVapor) {
+      const msg = 'uni-app x 仅 Vapor 蒸汽模式支持制作 WGT 热更新包';
+      sendLog(`❌ ${msg}\n`, 'err');
+      ACTIVE_BUILD = null;
+      sender.send('build-done', { success: false, message: msg });
+      return;
+    }
+
+    let finalWgtName = (params?.apk_name || '').trim();
+    if (!finalWgtName) finalWgtName = `${appName}_v${version}.wgt`;
+    if (finalWgtName.toLowerCase().endsWith('.apk')) {
+      finalWgtName = finalWgtName.replace(/\.apk$/i, '.wgt');
+    } else if (!finalWgtName.toLowerCase().endsWith('.wgt')) {
+      finalWgtName += '.wgt';
+    }
+
+    const distDir = path.join(targetDir, 'dist');
+    if (!fs.existsSync(distDir)) fs.mkdirSync(distDir, { recursive: true });
+    const wgtTarget = path.join(distDir, finalWgtName);
+
+    const emitWgtDone = (ok, message) => {
+      ACTIVE_BUILD = null;
+      const payload = ok
+        ? {
+            success: true,
+            is_wgt: true,
+            is_custom_base: false,
+            project_type: projectTypeInfo.projectType,
+            apk_name: finalWgtName,
+            apk_path: wgtTarget,
+            message,
+          }
+        : { success: false, message };
+      try { sender.send('build-done', payload); } catch (e) {}
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && mainWindow.webContents !== sender) {
+        try { mainWindow.webContents.send('build-done', payload); } catch (e) {}
+      }
+    };
+
+    sendLog('==================================================\n', 'info');
+    sendLog(`🎯 目标工程目录: ${targetDir}\n`, 'info');
+    sendLog(`🧩 工程类型: ${projectTypeInfo.label}\n`, 'info');
+    sendLog(`📱 应用信息: ${appName} (v${version}, ${appid})\n`, 'info');
+    sendLog(`⚙️ 构建模式: 🔥 WGT 热更新包 (${finalWgtName})\n`, 'info');
+    sendLog('==================================================\n', 'info');
+
+    const runHxCliWgt = (onFallback) => {
+      const hxCli = findHBuilderXCli();
+      if (!hxCli) {
+        if (onFallback) return onFallback('未检测到 HBuilderX CLI');
+        const msg = 'uni-app x (Vapor) 制作 WGT 需依赖 HBuilderX CLI，请确认已安装 HBuilderX 5.31+';
+        sendLog(`❌ ${msg}\n`, 'err');
+        emitWgtDone(false, msg);
+        return;
+      }
+
+      const args = ['publish', 'app', '--type', 'wgt', '--project', targetDir, '--name', finalWgtName, '--path', distDir];
+      sendLog(`🔨 唤起 HBuilderX CLI 生成 WGT: ${hxCli} ${args.join(' ')}\n`, 'info');
+      const proc = spawn(hxCli, args, { cwd: targetDir, shell: true, env: { ...process.env } });
+      proc.stdout.on('data', (d) => sendLog(d.toString()));
+      proc.stderr.on('data', (d) => sendLog(d.toString(), 'err'));
+      proc.on('error', (e) => {
+        if (onFallback) return onFallback(e.message);
+        sendLog(`\n❌ 启动 HBuilderX CLI 失败: ${e.message}\n`, 'err');
+        emitWgtDone(false, e.message);
+      });
+      proc.on('close', (code) => {
+        if (code === 0 && fs.existsSync(wgtTarget)) {
+          sendLog(`\n✅ WGT 热更新包已输出: ${wgtTarget}\n`, 'info');
+          emitWgtDone(true, `🎉 WGT 热更新包打包成功！已输出至 dist/${finalWgtName}`);
+          return;
+        }
+        if (onFallback) return onFallback(`HBuilderX CLI 退出码 ${code}`);
+        sendLog(`\n❌ WGT 打包失败 (exit ${code})\n`, 'err');
+        emitWgtDone(false, `WGT 打包失败 (exit ${code})`);
+      });
+    };
+
+    if (isUniAppX) {
+      // uni-app x Vapor WGT 为官方 zstd 格式，统一通过 HBuilderX CLI 生成
+      runHxCliWgt(null);
+      return;
+    }
+
+    // 传统 uni-app：优先 CLI 构建后压缩，其次 HBuilderX CLI，最后兜底复用已有离线资源压缩
+    const finishZipWgt = (distPath) => {
+      try {
+        const src = distPath || findSourceDist(targetDir, appid, projectTypeInfo);
+        sendLog(`📦 正在压缩打包 WGT 热更新包: ${src} -> ${wgtTarget}\n`, 'info');
+        packDirToWgt(src, wgtTarget);
+        sendLog(`✅ WGT 热更新包已输出: ${wgtTarget}\n`, 'info');
+        emitWgtDone(true, `🎉 WGT 热更新包打包成功！已输出至 dist/${finalWgtName}`);
+      } catch (e) {
+        sendLog(`\n❌ WGT 压缩失败: ${e.message}\n`, 'err');
+        emitWgtDone(false, e.message);
+      }
+    };
+
+    const strategy = determineBuildStrategy(targetDir, appid);
+    if (strategy.mode === 'CLI') {
+      sendLog(`⚙️ 执行前端构建命令 (${strategy.scriptName}): ${strategy.bin} ${strategy.args.join(' ')}\n`);
+      const proc = spawn(strategy.bin, strategy.args, { cwd: targetDir, shell: true, env: { ...process.env } });
+      proc.stdout.on('data', (d) => sendLog(d.toString()));
+      proc.stderr.on('data', (d) => sendLog(d.toString(), 'err'));
+      proc.on('error', (e) => {
+        sendLog(`\n❌ 启动前端构建失败: ${e.message}\n`, 'err');
+        emitWgtDone(false, e.message);
+      });
+      proc.on('close', (code) => {
+        if (code !== 0) {
+          sendLog(`\n❌ 前端构建失败，退出码: ${code}\n`, 'err');
+          emitWgtDone(false, `前端构建失败 (exit ${code})`);
+          return;
+        }
+        finishZipWgt();
+      });
+      return;
+    }
+
+    if (strategy.mode === 'HX_CLI') {
+      runHxCliWgt((reason) => {
+        const fallbackDist = findSourceDist(targetDir, appid, projectTypeInfo);
+        if (fallbackDist && fs.existsSync(fallbackDist)) {
+          sendLog(`\n⚠️ ${reason}，检测到本地已有前端产物，自动降级压缩为 WGT...\n`, 'info');
+          finishZipWgt(fallbackDist);
+        } else {
+          sendLog(`\n❌ WGT 打包失败: ${reason}\n`, 'err');
+          emitWgtDone(false, `WGT 打包失败: ${reason}`);
+        }
+      });
+      return;
+    }
+
+    if (strategy.mode === 'SKIP_AUTO') {
+      sendLog(`💡 ${strategy.message}\n`, 'info');
+      finishZipWgt(strategy.distPath);
+      return;
+    }
+
+    sendLog(`\n❌ ${strategy.message}\n`, 'err');
+    emitWgtDone(false, strategy.message);
+    return;
+  }
   const customBaseApkName = isUniAppX && isVapor ? 'android_debug_vapor.apk' : 'android_debug.apk';
 
   const isCustomBase = Boolean(

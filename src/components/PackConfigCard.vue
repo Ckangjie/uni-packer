@@ -87,6 +87,17 @@
               <span class="btn-icon">🛠️</span>
               <span class="btn-text">基座</span>
             </button>
+            <button
+              type="button"
+              class="pack-type-btn flex-1 flex items-center justify-center gap-1"
+              :class="{ active: modelValue.packType === 'wgt' }"
+              :disabled="modelValue.isUniAppX && !modelValue.isVapor"
+              :title="modelValue.isUniAppX && !modelValue.isVapor ? 'uni-app x 仅 Vapor 蒸汽模式支持 WGT 热更新包' : '生成 WGT 热更新包（免 Gradle、免证书）'"
+              @click="updateField('packType', 'wgt')"
+            >
+              <span class="btn-icon">🔥</span>
+              <span class="btn-text">WGT</span>
+            </button>
           </div>
         </div>
       </div>
@@ -209,12 +220,12 @@
         </div>
 
         <div class="form-group">
-          <label>输出 APK 文件名</label>
+          <label>{{ modelValue.packType === 'wgt' ? '输出 WGT 文件名' : '输出 APK 文件名' }}</label>
           <input
             v-if="modelValue.packType === 'custom_base'"
             type="text"
             class="form-control mono-input input-readonly"
-            value="android_debug.apk (HBuilderX基座规范)"
+            :value="modelValue.isUniAppX && modelValue.isVapor ? 'android_debug_vapor.apk (HBuilderX基座规范)' : 'android_debug.apk (HBuilderX基座规范)'"
             readonly
           />
           <input
@@ -222,7 +233,7 @@
             type="text"
             class="form-control"
             :value="modelValue.apkName"
-            placeholder="留空默认：应用名_v版本号.apk"
+            :placeholder="modelValue.packType === 'wgt' ? '留空默认：应用名_v版本号.wgt' : '留空默认：应用名_v版本号.apk'"
             @input="updateField('apkName', $event.target.value)"
           />
         </div>
