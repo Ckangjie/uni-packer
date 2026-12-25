@@ -7,6 +7,8 @@ const {
   detectAllEnv,
   detectJdk,
   detectShellDir,
+  detectUniAppXShellDir,
+  detectGradle,
   syncLocalProperties,
 } = require('./utils/envDetector');
 const { findObjectRange, parseManifestJson } = require('./utils/manifestParser');
@@ -40,6 +42,63 @@ if (!fs.existsSync(CONFIG_DIR)) {
 const HISTORY_FILE = path.join(WORKSPACE_DIR, 'last-project.json');
 const SIGNING_CONFIG_FILE = path.join(CONFIG_DIR, 'signing-config.json');
 const PACKAGE_CACHE_FILE = path.join(CONFIG_DIR, 'package-cache.json');
+const PROJECT_PKG_MAP_FILE = path.join(CONFIG_DIR, 'project-package-map.json');
+
+function normalizeProjectKey(projectDir) {
+  if (!projectDir || typeof projectDir !== 'string') return '';
+  return path.resolve(projectDir).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function getProjectPackageCache(projectDir) {
+  const key = normalizeProjectKey(projectDir);
+  if (!key || !fs.existsSync(PROJECT_PKG_MAP_FILE)) return '';
+  try {
+    const map = JSON.parse(fs.readFileSync(PROJECT_PKG_MAP_FILE, 'utf8')) || {};
+    return typeof map[key] === 'string' ? map[key].trim() : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+function saveProjectPackageCache(projectDir, packageName) {
+  const key = normalizeProjectKey(projectDir);
+  const cleanPkg = typeof packageName === 'string' ? packageName.trim() : '';
+  if (!key || !cleanPkg) return;
+  try {
+    let map = {};
+    if (fs.existsSync(PROJECT_PKG_MAP_FILE)) {
+      map = JSON.parse(fs.readFileSync(PROJECT_PKG_MAP_FILE, 'utf8')) || {};
+    }
+    map[key] = cleanPkg;
+    if (!fs.existsSync(CONFIG_DIR)) fs.mkdirSync(CONFIG_DIR, { recursive: true });
+    fs.writeFileSync(PROJECT_PKG_MAP_FILE, JSON.stringify(map, null, 2), 'utf8');
+  } catch (e) {
+    console.error('[cache] 保存项目包名映射异常:', e);
+  }
+}
+
+function readHBuilderXAndroidPackageName(projectDir) {
+  if (!projectDir || !process.env.APPDATA) return '';
+  try {
+    const projectsRoot = path.join(process.env.APPDATA, 'HBuilder X', 'projects');
+    if (!fs.existsSync(projectsRoot)) return '';
+    const norm = path.resolve(projectDir).replace(/\\/g, '/').replace(/\/+$/, '');
+    const upperDrive = norm.length > 1 && norm[1] === ':' ? norm[0].toUpperCase() + norm.slice(1) : norm;
+    const candidates = Array.from(new Set([norm, upperDrive, norm.toLowerCase()]));
+    for (const c of candidates) {
+      const hash = crypto.createHash('md5').update(c).digest('hex');
+      const settingPath = path.join(projectsRoot, hash, 'setting.json');
+      if (fs.existsSync(settingPath)) {
+        const cfg = JSON.parse(fs.readFileSync(settingPath, 'utf8'));
+        const hxPkg = cfg?.appPack?.ANDROID_PACKNAME;
+        if (typeof hxPkg === 'string' && hxPkg.trim()) {
+          return hxPkg.trim();
+        }
+      }
+    }
+  } catch (e) {}
+  return '';
+}
 
 function getAllPackageCache() {
   if (fs.existsSync(PACKAGE_CACHE_FILE)) {
@@ -74,6 +133,7 @@ function savePackageCache(pkg, data) {
 }
 
 let SHELL_DIR = detectShellDir(WORKSPACE_DIR).path;
+let UNIAPPX_SHELL_DIR = detectUniAppXShellDir(WORKSPACE_DIR).path;
 let activeProjectDir = '';
 
 // 初始化恢复历史工程
@@ -129,6 +189,17 @@ function escapeXml(value) {
 }
 
 // ── 签名与配置处理 ──────────────────────────────────────────────────
+function getProjectSigningConfig(targetDir) {
+  if (!targetDir) return null;
+  const projectCertConfigFile = path.join(targetDir, 'config', 'signing-config.json');
+  if (fs.existsSync(projectCertConfigFile)) {
+    try {
+      return JSON.parse(fs.readFileSync(projectCertConfigFile, 'utf8'));
+    } catch (e) {}
+  }
+  return null;
+}
+
 function getSigningConfig(targetDir) {
   const emptyCfg = {
     storeFile: '',
@@ -138,13 +209,9 @@ function getSigningConfig(targetDir) {
     sha1: '',
     isDefault: false,
   };
-  if (targetDir) {
-    const projectCertConfigFile = path.join(targetDir, 'config', 'signing-config.json');
-    if (fs.existsSync(projectCertConfigFile)) {
-      try {
-        return { ...emptyCfg, ...JSON.parse(fs.readFileSync(projectCertConfigFile, 'utf8')) };
-      } catch (e) {}
-    }
+  const projectCfg = getProjectSigningConfig(targetDir);
+  if (projectCfg) {
+    return { ...emptyCfg, ...projectCfg };
   }
   if (fs.existsSync(SIGNING_CONFIG_FILE)) {
     try {
@@ -161,25 +228,33 @@ function saveSigningConfig(cfg) {
   } catch (e) {}
 }
 
-function resolveKeystorePath(storeFileName, targetDir) {
+function resolveKeystorePath(storeFileName, targetDir, shellDirOverride = '') {
   const cleanName = storeFileName ? path.basename(storeFileName) : 'test.keystore';
+  const activeShellDir = shellDirOverride || SHELL_DIR;
   const projectCertPath = targetDir ? path.join(targetDir, 'config', cleanName) : '';
   const configCertPath = path.join(CONFIG_DIR, cleanName);
-  const shellCertPath = path.join(SHELL_DIR, 'app', cleanName);
+  const shellCertPath = path.join(activeShellDir, 'app', cleanName);
+
+  const syncToShells = (srcPath) => {
+    const targets = Array.from(new Set([activeShellDir, SHELL_DIR, UNIAPPX_SHELL_DIR].filter(Boolean)));
+    for (const sDir of targets) {
+      try {
+        const sAppDir = path.join(sDir, 'app');
+        const dest = path.join(sAppDir, cleanName);
+        if (fs.existsSync(sAppDir) && path.resolve(srcPath) !== path.resolve(dest)) {
+          fs.copyFileSync(srcPath, dest);
+        }
+      } catch (e) {}
+    }
+  };
 
   if (projectCertPath && fs.existsSync(projectCertPath)) {
-    try {
-      const shellAppDir = path.join(SHELL_DIR, 'app');
-      if (fs.existsSync(shellAppDir)) fs.copyFileSync(projectCertPath, shellCertPath);
-    } catch (e) {}
+    syncToShells(projectCertPath);
     return projectCertPath;
   }
 
   if (fs.existsSync(configCertPath)) {
-    try {
-      const shellAppDir = path.join(SHELL_DIR, 'app');
-      if (fs.existsSync(shellAppDir)) fs.copyFileSync(configCertPath, shellCertPath);
-    } catch (e) {}
+    syncToShells(configCertPath);
     return configCertPath;
   }
 
@@ -188,10 +263,12 @@ function resolveKeystorePath(storeFileName, targetDir) {
       if (!fs.existsSync(CONFIG_DIR)) fs.mkdirSync(CONFIG_DIR, { recursive: true });
       fs.copyFileSync(shellCertPath, configCertPath);
     } catch (e) {}
+    syncToShells(shellCertPath);
     return shellCertPath;
   }
 
   if (storeFileName && path.isAbsolute(storeFileName) && fs.existsSync(storeFileName)) {
+    syncToShells(storeFileName);
     return storeFileName;
   }
 
@@ -319,12 +396,13 @@ function probeKeystore(storeFilePath, extraCandidates = []) {
   return { ok: false, needPassword: true, error: '未能自动探测出密码' };
 }
 
-function updateGradleSigning(signingCfg) {
-  const buildGradlePath = path.join(SHELL_DIR, 'app/build.gradle');
-  if (!fs.existsSync(buildGradlePath)) return;
-  let content = fs.readFileSync(buildGradlePath, 'utf8');
+function updateGradleSigning(signingCfg, shellDirOverride = '') {
+  if (!signingCfg?.storeFile) return;
+  const targetShells = shellDirOverride
+    ? [shellDirOverride]
+    : Array.from(new Set([SHELL_DIR, UNIAPPX_SHELL_DIR].filter(Boolean)));
 
-  const normalizedStoreFile = signingCfg.storeFile.replace(/\\/g, '/');
+  const normalizedStoreFile = path.basename(signingCfg.storeFile).replace(/\\/g, '/');
   const newSigningBlock = `signingConfigs {
         debug {
             storeFile file('${normalizedStoreFile}')
@@ -334,8 +412,87 @@ function updateGradleSigning(signingCfg) {
         }
     }`;
 
-  content = content.replace(/signingConfigs\s*\{[\s\S]*?\}\s*(?=\r?\n\s*buildTypes)/m, () => newSigningBlock);
-  fs.writeFileSync(buildGradlePath, content, 'utf8');
+  for (const sDir of targetShells) {
+    const buildGradlePath = path.join(sDir, 'app/build.gradle');
+    if (!fs.existsSync(buildGradlePath)) continue;
+    try {
+      let content = fs.readFileSync(buildGradlePath, 'utf8');
+      content = content.replace(/signingConfigs\s*\{[\s\S]*?\}\s*(?=\r?\n\s*buildTypes)/m, () => newSigningBlock);
+      fs.writeFileSync(buildGradlePath, content, 'utf8');
+    } catch (e) {}
+  }
+}
+
+// ── 工程类型识别（区分 uni-app / uni-app x / Vapor） ───────────────
+function detectProjectType(projectDir) {
+  const fallback = {
+    isUniAppX: false,
+    isVapor: false,
+    projectType: 'uni-app',
+    label: 'uni-app',
+  };
+  if (!projectDir || typeof projectDir !== 'string') return fallback;
+  const resolved = path.resolve(projectDir);
+  if (!fs.existsSync(resolved)) return fallback;
+
+  const hasAppUvue =
+    fs.existsSync(path.join(resolved, 'App.uvue')) ||
+    fs.existsSync(path.join(resolved, 'src/App.uvue'));
+
+  const manifestPath = findManifestPath(resolved);
+  const manifestJson = manifestPath ? parseManifestJson(manifestPath) : null;
+  let hasUniAppXNode = Boolean(manifestJson && Object.prototype.hasOwnProperty.call(manifestJson, 'uni-app-x'));
+
+  if (!hasUniAppXNode && manifestPath && fs.existsSync(manifestPath)) {
+    try {
+      const raw = fs.readFileSync(manifestPath, 'utf8');
+      if (raw.includes('"uni-app-x"')) hasUniAppXNode = true;
+    } catch (e) {}
+  }
+
+  if (hasAppUvue || hasUniAppXNode) {
+    const isVapor = Boolean(manifestJson?.['uni-app-x']?.vapor);
+    return {
+      isUniAppX: true,
+      isVapor,
+      projectType: isVapor ? 'uni-app-x-vapor' : 'uni-app-x',
+      label: isVapor ? 'uni-app x (Vapor)' : 'uni-app x',
+    };
+  }
+
+  return fallback;
+}
+
+function getActiveShellDir(projectDir) {
+  const info = detectProjectType(projectDir);
+  if (info.isUniAppX) {
+    return UNIAPPX_SHELL_DIR || detectUniAppXShellDir(WORKSPACE_DIR).path;
+  }
+  return SHELL_DIR || detectShellDir(WORKSPACE_DIR).path;
+}
+
+function updateUniAppXAppId(shellDir, appid) {
+  if (!shellDir || !appid) return false;
+  const manifestXml = path.join(shellDir, 'uniappx/src/main/AndroidManifest.xml');
+  if (!fs.existsSync(manifestXml)) return false;
+  try {
+    let xml = fs.readFileSync(manifestXml, 'utf8');
+    if (/android:name="DCLOUD_UNI_APPID"/.test(xml)) {
+      xml = xml.replace(
+        /(android:name="DCLOUD_UNI_APPID"\s+android:value=")[^"]*(")/,
+        `$1${escapeXml(appid)}$2`
+      );
+    } else {
+      xml = xml.replace(
+        /<\/application>/,
+        `    <meta-data\n            android:name="DCLOUD_UNI_APPID"\n            android:value="${escapeXml(appid)}" />\n    </application>`
+      );
+    }
+    fs.writeFileSync(manifestXml, xml, 'utf8');
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 // ── 工程辅助解析 ────────────────────────────────────────────────────
@@ -353,13 +510,21 @@ function isUniAppProject(projectDir) {
     if (fs.existsSync(p)) {
       try {
         const raw = fs.readFileSync(p, 'utf8');
-        if (raw.includes('"appid"') || raw.includes('"app-plus"') || raw.includes('"mp-') || raw.includes('"quickapp"') || raw.includes('"vueVersion"') || raw.includes('"uni-app"')) {
+        if (raw.includes('"appid"') || raw.includes('"app-plus"') || raw.includes('"uni-app-x"') || raw.includes('"app-android"') || raw.includes('"mp-') || raw.includes('"quickapp"') || raw.includes('"vueVersion"') || raw.includes('"uni-app"')) {
           return true;
         }
       } catch (e) {
         return true;
       }
     }
+  }
+
+  // 1.5 检查是否存在 uni-app x 入口文件 App.uvue
+  if (
+    fs.existsSync(path.join(resolved, 'App.uvue')) ||
+    fs.existsSync(path.join(resolved, 'src/App.uvue'))
+  ) {
+    return true;
   }
 
   // 2. 检查是否存在 pages.json (根目录或 src/ 目录下)
@@ -451,12 +616,12 @@ function detectShellPackageName() {
   return '';
 }
 
-function updateShellPackageName(packageName) {
+function updateShellPackageName(packageName, shellDirOverride = '') {
   if (!packageName || typeof packageName !== 'string') return;
   const cleanPkg = packageName.trim();
   if (!cleanPkg) return;
 
-  const shellDir = SHELL_DIR || detectShellDir(WORKSPACE_DIR).path;
+  const shellDir = shellDirOverride || SHELL_DIR || detectShellDir(WORKSPACE_DIR).path;
   if (!shellDir) return;
 
   const gradlePath = path.join(shellDir, 'app/build.gradle');
@@ -483,6 +648,9 @@ function syncPackageNameToManifest(projectDir, newPackageName) {
   if (!projectDir || !newPackageName || typeof newPackageName !== 'string') return false;
   const cleanPkg = newPackageName.trim();
   if (!cleanPkg) return false;
+
+  // uni-app x 官方规范不在 manifest.json 存 Android 包名，避免污染源码
+  if (detectProjectType(projectDir).isUniAppX) return false;
 
   const manifestPath = findManifestPath(projectDir);
   if (!manifestPath || !fs.existsSync(manifestPath)) return false;
@@ -549,7 +717,10 @@ function findProjectIconPath(projectDir) {
   if (manifestPath && fs.existsSync(manifestPath)) {
     const json = parseManifestJson(manifestPath);
     if (json) {
-      const androidIcons = json?.['app-plus']?.distribute?.icons?.android;
+      const androidIcons =
+        json?.['app-plus']?.distribute?.icons?.android ||
+        json?.['app-android']?.distribute?.icons ||
+        json?.app?.distribute?.icons?.android;
       if (androidIcons && typeof androidIcons === 'object') {
         const iconDensities = ['xxxhdpi', 'xxhdpi', 'xhdpi', 'hdpi', 'mdpi', 'ldpi'];
         for (const density of iconDensities) {
@@ -588,6 +759,7 @@ function findProjectIconPath(projectDir) {
 }
 
 function applyFastSplashScreen(projectDir) {
+  if (detectProjectType(projectDir).isUniAppX) return true;
   const manifestPath = findManifestPath(projectDir);
   if (!manifestPath || !fs.existsSync(manifestPath)) return false;
   try {
@@ -625,8 +797,39 @@ function cleanStretchedSplash() {
   }
 }
 
-function findSourceDist(projectDir, appid) {
+function findSourceDist(projectDir, appid, projectTypeInfo = null) {
+  const typeInfo = projectTypeInfo || detectProjectType(projectDir);
   const candidates = [];
+
+  if (typeInfo.isUniAppX) {
+    if (appid) {
+      candidates.push(path.join(projectDir, 'unpackage/resources/app-android', appid, 'www'));
+      candidates.push(path.join(projectDir, 'unpackage/resources/app-android', appid));
+      candidates.push(path.join(projectDir, 'unpackage/resources', appid, 'www'));
+      candidates.push(path.join(projectDir, 'unpackage/resources', appid));
+    }
+    const androidResourcesDir = path.join(projectDir, 'unpackage/resources/app-android');
+    if (fs.existsSync(androidResourcesDir)) {
+      try {
+        const subDirs = fs.readdirSync(androidResourcesDir, { withFileTypes: true });
+        for (const sub of subDirs) {
+          if (sub.isDirectory() && sub.name !== 'uniappx' && sub.name !== 'uni_modules') {
+            const possibleWww = path.join(androidResourcesDir, sub.name, 'www');
+            if (fs.existsSync(possibleWww) && !candidates.includes(possibleWww)) {
+              candidates.push(possibleWww);
+            }
+          }
+        }
+      } catch (e) {}
+    }
+    candidates.push(
+      path.join(projectDir, 'unpackage/dist/build/app-android'),
+      path.join(projectDir, 'dist/build/app-android'),
+      path.join(projectDir, 'unpackage/dist/dev/app-android'),
+      path.join(projectDir, 'dist/dev/app-android')
+    );
+  }
+
   if (appid) {
     candidates.push(path.join(projectDir, 'unpackage/resources', appid, 'www'));
     candidates.push(path.join(projectDir, 'unpackage/resources', appid));
@@ -636,7 +839,7 @@ function findSourceDist(projectDir, appid) {
     try {
       const subDirs = fs.readdirSync(resourcesDir, { withFileTypes: true });
       for (const sub of subDirs) {
-        if (sub.isDirectory()) {
+        if (sub.isDirectory() && sub.name !== 'app-android') {
           const possibleWww = path.join(resourcesDir, sub.name, 'www');
           if (fs.existsSync(possibleWww) && !candidates.includes(possibleWww)) {
             candidates.push(possibleWww);
@@ -668,6 +871,8 @@ function findSourceDist(projectDir, appid) {
     return (
       fs.existsSync(path.join(dir, 'manifest.json')) ||
       fs.existsSync(path.join(dir, 'app-service.js')) ||
+      fs.existsSync(path.join(dir, 'app-config.js')) ||
+      fs.existsSync(path.join(dir, 'bytes')) ||
       fs.existsSync(path.join(dir, 'index.html'))
     );
   };
@@ -678,7 +883,7 @@ function findSourceDist(projectDir, appid) {
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
-  return candidates[0] || path.join(projectDir, 'dist/build/app-plus');
+  return candidates[0] || path.join(projectDir, typeInfo.isUniAppX ? 'unpackage/dist/build/app-android' : 'dist/build/app-plus');
 }
 
 function detectCliBuildScript(projectDir) {
@@ -851,17 +1056,25 @@ async function runBuildPipeline(sender, params) {
     if (json?.appid) appid = json.appid.trim();
   }
 
+  const projectTypeInfo = detectProjectType(targetDir);
+  const isUniAppX = projectTypeInfo.isUniAppX;
+  const isVapor = projectTypeInfo.isVapor;
+  const customBaseApkName = isUniAppX && isVapor ? 'android_debug_vapor.apk' : 'android_debug.apk';
+
   const isCustomBase = Boolean(
     params?.pack_type === 'custom_base' ||
     params?.packType === 'custom_base' ||
     params?.apk_name === 'android_debug.apk' ||
-    (params?.apk_name && params.apk_name.toLowerCase().endsWith('android_debug.apk'))
+    params?.apk_name === 'android_debug_vapor.apk' ||
+    (params?.apk_name && /android_debug(_vapor)?\.apk$/i.test(params.apk_name))
   );
-  const packModeText = isCustomBase ? '🛠️ 自定义基座 (Custom Base)' : '📦 正式包 (Release APK)';
+  const packModeText = isCustomBase
+    ? `🛠️ 自定义基座 (${customBaseApkName})`
+    : '📦 正式包 (Release APK)';
 
   let finalApkName = (params?.apk_name || '').trim();
   if (isCustomBase) {
-    finalApkName = 'android_debug.apk';
+    finalApkName = customBaseApkName;
   } else {
     if (!finalApkName) {
       const rcPath = path.join(targetDir, 'scripts/.packrc.json');
@@ -878,29 +1091,72 @@ async function runBuildPipeline(sender, params) {
 
   sendLog('==================================================\n', 'info');
   sendLog(`🎯 目标工程目录: ${targetDir}\n`, 'info');
+  sendLog(`🧩 工程类型: ${projectTypeInfo.label}\n`, 'info');
   sendLog(`📱 应用信息: ${appName} (v${version}, ${appid})\n`, 'info');
   sendLog(`⚙️ 构建模式: ${packModeText}\n`, 'info');
   sendLog(
     isCustomBase
       ? '🚀 [Step 1/4] 准备基座调试运行环境与离线资源...\n'
-      : '🚀 [Step 1/4] 准备前端 app-plus 离线资源...\n',
+      : (isUniAppX
+        ? '🚀 [Step 1/4] 准备前端 app-android (uni-app x) 离线资源...\n'
+        : '🚀 [Step 1/4] 准备前端 app-plus 离线资源...\n'),
     'info'
   );
   sendLog('==================================================\n', 'info');
 
   const executeShellSteps = async (customSourceDist = null) => {
+    const currentEnv = detectAllEnv(WORKSPACE_DIR);
+    SHELL_DIR = currentEnv.shell.path;
+    UNIAPPX_SHELL_DIR = currentEnv.uniappxShell.path;
+    const activeShellDir = isUniAppX ? UNIAPPX_SHELL_DIR : SHELL_DIR;
+    const activeShellOk = isUniAppX ? currentEnv.uniappxShell.ok : currentEnv.shell.ok;
+
+    if (!activeShellOk) {
+      sendLog(`\n❌ ${isUniAppX ? 'uni-app x ' : ''}宿主壳工程不存在: ${activeShellDir}\n`, 'err');
+      ACTIVE_BUILD = null;
+      sender.send('build-done', {
+        success: false,
+        message: isUniAppX ? 'uni-app x 宿主壳工程不存在' : '壳工程不存在',
+      });
+      return;
+    }
+
+    if (isUniAppX && !currentEnv.uniappxAar.ok) {
+      sendLog(`\n❌ uni-app x 壳工程缺少核心 AAR 依赖: ${currentEnv.uniappxAar.path}\n`, 'err');
+      ACTIVE_BUILD = null;
+      sender.send('build-done', { success: false, message: 'uni-app x 核心 AAR 依赖缺失' });
+      return;
+    }
+
     sendLog('\n==================================================\n', 'info');
-    sendLog('📂 [Step 2/4] 同步编译资源到 Android 壳工程...\n', 'info');
+    sendLog(`📂 [Step 2/4] 同步编译资源到 ${isUniAppX ? 'uni-app x ' : ''}Android 壳工程...\n`, 'info');
     sendLog('==================================================\n', 'info');
 
-    const targetAppDir = path.join(SHELL_DIR, `app/src/main/assets/apps/${appid}/www`);
+    const appsBaseDir = isUniAppX
+      ? path.join(activeShellDir, 'uniappx/src/main/assets/apps')
+      : path.join(activeShellDir, 'app/src/main/assets/apps');
+    const targetAppDir = path.join(appsBaseDir, appid, 'www');
+
+    // uni-app x 清理旧 appid 残留目录，避免多项目资源叠加导致 APK 体积膨胀
+    if (isUniAppX && fs.existsSync(appsBaseDir)) {
+      try {
+        const entries = fs.readdirSync(appsBaseDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (entry.isDirectory() && entry.name !== appid) {
+            const oldDir = path.join(appsBaseDir, entry.name);
+            if (fs.promises.rm) await fs.promises.rm(oldDir, { recursive: true, force: true });
+            else fs.rmSync(oldDir, { recursive: true, force: true });
+          }
+        }
+      } catch (e) {}
+    }
 
     if (customSourceDist === '__MINIMAL_BASE__') {
       try {
         if (!fs.existsSync(targetAppDir)) fs.mkdirSync(targetAppDir, { recursive: true });
-        const manifestPath = findManifestPath(targetDir);
-        if (fs.existsSync(manifestPath)) {
-          fs.copyFileSync(manifestPath, path.join(targetAppDir, 'manifest.json'));
+        const mfPath = findManifestPath(targetDir);
+        if (mfPath && fs.existsSync(mfPath)) {
+          fs.copyFileSync(mfPath, path.join(targetAppDir, 'manifest.json'));
         } else {
           fs.writeFileSync(path.join(targetAppDir, 'manifest.json'), JSON.stringify({ id: appid, name: appName }), 'utf8');
         }
@@ -912,7 +1168,7 @@ async function runBuildPipeline(sender, params) {
         return;
       }
     } else {
-      const sourceDist = customSourceDist || findSourceDist(targetDir, appid);
+      const sourceDist = customSourceDist || findSourceDist(targetDir, appid, projectTypeInfo);
       if (!fs.existsSync(sourceDist)) {
         sendLog(`\n❌ 未找到前端构建产出目录: ${sourceDist}\n`, 'err');
         ACTIVE_BUILD = null;
@@ -930,20 +1186,37 @@ async function runBuildPipeline(sender, params) {
       }
     }
 
-    const controlXmlPath = path.join(SHELL_DIR, 'app/src/main/assets/data/dcloud_control.xml');
-    fs.writeFileSync(controlXmlPath, `<HBuilder>\n<apps>\n    <app appid="${appid}" appver=""/>\n</apps>\n</HBuilder>\n`);
-    sendLog(`✅ 资源同步完成: ${targetAppDir}\n`);
+    if (isUniAppX) {
+      updateUniAppXAppId(activeShellDir, appid);
+      sendLog(`✅ uni-app x 资源与 DCLOUD_UNI_APPID (${appid}) 已同步: ${targetAppDir}\n`);
 
-    const targetManifest = path.join(targetAppDir, 'manifest.json');
-    if (fs.existsSync(targetManifest)) {
-      try {
-        let mfRaw = fs.readFileSync(targetManifest, 'utf8');
-        mfRaw = mfRaw.replace(/"autoclose"\s*:\s*false/g, '"autoclose":true');
-        fs.writeFileSync(targetManifest, mfRaw, 'utf8');
-      } catch (e) {}
+      // 确保 www/manifest.json 中的 id 与 DCLOUD_UNI_APPID 一致（防止 manifest.appid 为空导致运行时找不到入口）
+      const targetManifest = path.join(targetAppDir, 'manifest.json');
+      if (fs.existsSync(targetManifest)) {
+        try {
+          const mfObj = parseManifestJson(targetManifest);
+          if (mfObj && (!mfObj.id || mfObj.id !== appid)) {
+            mfObj.id = appid;
+            fs.writeFileSync(targetManifest, JSON.stringify(mfObj, null, 2), 'utf8');
+          }
+        } catch (e) {}
+      }
+    } else {
+      const controlXmlPath = path.join(activeShellDir, 'app/src/main/assets/data/dcloud_control.xml');
+      fs.writeFileSync(controlXmlPath, `<HBuilder>\n<apps>\n    <app appid="${appid}" appver=""/>\n</apps>\n</HBuilder>\n`);
+      sendLog(`✅ 资源同步完成: ${targetAppDir}\n`);
+
+      const targetManifest = path.join(targetAppDir, 'manifest.json');
+      if (fs.existsSync(targetManifest)) {
+        try {
+          let mfRaw = fs.readFileSync(targetManifest, 'utf8');
+          mfRaw = mfRaw.replace(/"autoclose"\s*:\s*false/g, '"autoclose":true');
+          fs.writeFileSync(targetManifest, mfRaw, 'utf8');
+        } catch (e) {}
+      }
     }
 
-    const stringsXmlPath = path.join(SHELL_DIR, 'app/src/main/res/values/strings.xml');
+    const stringsXmlPath = path.join(activeShellDir, 'app/src/main/res/values/strings.xml');
     if (fs.existsSync(stringsXmlPath)) {
       fs.writeFileSync(
         stringsXmlPath,
@@ -953,53 +1226,59 @@ async function runBuildPipeline(sender, params) {
       sendLog(`🏷️ 原生应用名称已同步至 strings.xml: "${appName}"\n`);
     }
 
-    cleanStretchedSplash();
-    applyFastSplashScreen(targetDir);
+    if (!isUniAppX) {
+      cleanStretchedSplash();
+      applyFastSplashScreen(targetDir);
+    }
+    saveProjectPackageCache(targetDir, packageName);
     syncPackageNameToManifest(targetDir, packageName);
-    updateShellPackageName(packageName);
+    updateShellPackageName(packageName, activeShellDir);
     sendLog(`📦 应用包名已同步至原生壳与 manifest: "${packageName}"\n`);
 
+    // 确保当前壳工程的签名证书与 signingConfigs 同步就绪
+    const activeSigningCfg = getSigningConfig(targetDir);
+    if (activeSigningCfg?.storeFile) {
+      resolveKeystorePath(activeSigningCfg.storeFile, targetDir, activeShellDir);
+      updateGradleSigning(activeSigningCfg, activeShellDir);
+    }
+
     const projectIcon = findProjectIconPath(targetDir);
-    const shellIcon = path.join(SHELL_DIR, 'app/src/main/res/drawable/icon.png');
+    const shellIcon = path.join(activeShellDir, 'app/src/main/res/drawable/icon.png');
+    const fallbackLauncherIcon = path.join(activeShellDir, 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png');
     const iconSource = (projectIcon && fs.existsSync(projectIcon))
       ? projectIcon
-      : (fs.existsSync(shellIcon) ? shellIcon : null);
+      : (fs.existsSync(shellIcon) ? shellIcon : (fs.existsSync(fallbackLauncherIcon) ? fallbackLauncherIcon : null));
 
     if (iconSource) {
-      const iconTargets = [
-        path.join(SHELL_DIR, 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png'),
-        path.join(SHELL_DIR, 'app/src/main/res/drawable/icon.png'),
-        path.join(SHELL_DIR, 'app/src/main/res/drawable-xxhdpi/icon.png'),
-      ];
+      const iconTargets = isUniAppX
+        ? [path.join(activeShellDir, 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png')]
+        : [
+            path.join(activeShellDir, 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png'),
+            path.join(activeShellDir, 'app/src/main/res/drawable/icon.png'),
+            path.join(activeShellDir, 'app/src/main/res/drawable-xxhdpi/icon.png'),
+          ];
       for (const it of iconTargets) {
         const id = path.dirname(it);
         if (!fs.existsSync(id)) fs.mkdirSync(id, { recursive: true });
-        fs.copyFileSync(iconSource, it);
+        if (path.resolve(iconSource) !== path.resolve(it)) {
+          fs.copyFileSync(iconSource, it);
+        }
       }
-      sendLog(`🎨 应用桌面图标已同步 (${path.basename(iconSource)})，已开启秒开直入模式\n`);
+      sendLog(`🎨 应用桌面图标已同步 (${path.basename(iconSource)})${isUniAppX ? '' : '，已开启秒开直入模式'}\n`);
     }
 
     sendLog('\n==================================================\n', 'info');
-    sendLog('🔨 [Step 3/4] 调用本地 Gradle 编译原生 APK...\n', 'info');
+    sendLog(`🔨 [Step 3/4] 调用本地 Gradle 编译 ${isUniAppX ? 'uni-app x ' : ''}原生 APK...\n`, 'info');
     sendLog('==================================================\n', 'info');
 
-    const currentEnv = detectAllEnv(WORKSPACE_DIR);
-    SHELL_DIR = currentEnv.shell.path;
-
-    if (!currentEnv.shell.ok) {
-      sendLog(`\n❌ 宿主壳工程不存在: ${SHELL_DIR}\n`, 'err');
-      ACTIVE_BUILD = null;
-      sender.send('build-done', { success: false, message: '壳工程不存在' });
-      return;
-    }
-
     if (currentEnv.sdk.ok) {
-      syncLocalProperties(SHELL_DIR, currentEnv.sdk.path);
+      syncLocalProperties(activeShellDir, currentEnv.sdk.path);
       sendLog(`🌐 跨设备 SDK 路径已同步到 local.properties: ${currentEnv.sdk.path}\n`);
     }
 
-    const gradleBin = currentEnv.gradle.path
-      ? currentEnv.gradle.path
+    const activeGradle = detectGradle(activeShellDir);
+    const gradleBin = activeGradle.path
+      ? activeGradle.path
       : (process.platform === 'win32' ? 'gradlew.bat' : './gradlew');
 
     const buildEnv = { ...process.env };
@@ -1012,8 +1291,9 @@ async function runBuildPipeline(sender, params) {
       buildEnv.ANDROID_SDK_ROOT = currentEnv.sdk.path;
     }
 
-    const gradleProcess = spawn(gradleBin, ['assembleDebug'], {
-      cwd: SHELL_DIR,
+    const gradleTasks = isUniAppX ? [':app:assembleDebug'] : ['assembleDebug'];
+    const gradleProcess = spawn(gradleBin, gradleTasks, {
+      cwd: activeShellDir,
       shell: true,
       env: buildEnv,
     });
@@ -1039,12 +1319,12 @@ async function runBuildPipeline(sender, params) {
       sendLog('📦 [Step 4/4] 归档产出物并准备交付...\n', 'info');
       sendLog('==================================================\n', 'info');
 
-      const apkSource = path.join(SHELL_DIR, 'app/build/outputs/apk/debug/app-debug.apk');
+      const apkSource = path.join(activeShellDir, 'app/build/outputs/apk/debug/app-debug.apk');
       let apkTarget = '';
       if (isCustomBase) {
         const customBaseDir = path.join(targetDir, 'unpackage/debug');
         if (!fs.existsSync(customBaseDir)) fs.mkdirSync(customBaseDir, { recursive: true });
-        apkTarget = path.join(customBaseDir, 'android_debug.apk');
+        apkTarget = path.join(customBaseDir, customBaseApkName);
       } else {
         const distDir = path.join(targetDir, 'dist');
         if (!fs.existsSync(distDir)) fs.mkdirSync(distDir, { recursive: true });
@@ -1055,17 +1335,18 @@ async function runBuildPipeline(sender, params) {
         fs.copyFileSync(apkSource, apkTarget);
         sendLog(`✅ APK 文件已输出: ${apkTarget}\n`, 'info');
         if (isCustomBase) {
-          sendLog(`💡 提示: 自定义基座已输出至 unpackage/debug/android_debug.apk！\n`, 'info');
+          sendLog(`💡 提示: 自定义基座已输出至 unpackage/debug/${customBaseApkName}！\n`, 'info');
           sendLog(`💡 请在 HBuilderX 中点击【运行】->【运行到手机或模拟器】->勾选【运行时是否使用自定义基座】开启实时调试。\n`, 'info');
         }
         const donePayload = {
           success: true,
           is_custom_base: isCustomBase,
-          apk_name: isCustomBase ? 'android_debug.apk' : finalApkName,
+          project_type: projectTypeInfo.projectType,
+          apk_name: isCustomBase ? customBaseApkName : finalApkName,
           apk_path: apkTarget,
           message: isCustomBase
-            ? '🎉 自定义基座打包成功！已自动输出至 unpackage/debug/android_debug.apk'
-            : '🎉 离线打包成功！产物已输出。',
+            ? `🎉 自定义基座打包成功！已自动输出至 unpackage/debug/${customBaseApkName}`
+            : `🎉 ${isUniAppX ? 'uni-app x ' : ''}离线打包成功！产物已输出。`,
         };
         try { sender.send('build-done', donePayload); } catch (e) {}
         if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && mainWindow.webContents !== sender) {
@@ -1084,7 +1365,7 @@ async function runBuildPipeline(sender, params) {
 
   if (isCustomBase) {
     sendLog('🛠️ 自定义基座模式：跳过前端业务构建，准备原生调试基座...\n', 'info');
-    const existingDist = findSourceDist(targetDir, appid);
+    const existingDist = findSourceDist(targetDir, appid, projectTypeInfo);
     if (existingDist && fs.existsSync(existingDist)) {
       sendLog(`📂 检测到现有工程离线资源，复用为基座底座: ${existingDist}\n`);
       await executeShellSteps(existingDist);
@@ -1134,6 +1415,13 @@ async function runBuildPipeline(sender, params) {
 
   buildProcess.on('close', async (code) => {
     if (code !== 0) {
+      // HBuilderX CLI 静默导出失败时（如工程未在 HX 中打开或未填 AppID），若已有本地构建产物则自动兜底复用
+      const fallbackDist = findSourceDist(targetDir, appid, projectTypeInfo);
+      if (strategy.mode === 'HX_CLI' && fallbackDist && fs.existsSync(fallbackDist)) {
+        sendLog(`\n⚠️ HBuilderX CLI 导出返回退出码 ${code}，检测到工程已有本地产物，自动降级复用: ${fallbackDist}\n`, 'info');
+        await executeShellSteps(fallbackDist);
+        return;
+      }
       sendLog(`\n❌ 前端资源构建失败，退出码: ${code}\n`, 'err');
       ACTIVE_BUILD = null;
       sender.send('build-done', { success: false, message: `前端构建失败 (exit ${code})` });
@@ -1218,6 +1506,7 @@ function registerIpcHandlers() {
     try {
       const env = detectAllEnv(WORKSPACE_DIR);
       SHELL_DIR = env.shell.path;
+      UNIAPPX_SHELL_DIR = env.uniappxShell.path;
       return {
         overall_ok: Boolean(env.overallOk),
         jdk: {
@@ -1250,6 +1539,17 @@ function registerIpcHandlers() {
           files: env.aar.files || [],
           count: env.aar.count || 0,
           path: env.aar.path || '',
+        },
+        uniappxShell: {
+          ok: Boolean(env.uniappxShell?.ok),
+          path: env.uniappxShell?.path || '未检测到',
+          error: env.uniappxShell?.error || '',
+        },
+        uniappxAar: {
+          ok: Boolean(env.uniappxAar?.ok),
+          isMissing: Boolean(env.uniappxAar?.isMissing),
+          count: env.uniappxAar?.count || 0,
+          path: env.uniappxAar?.path || '',
         },
       };
     } catch (err) {
@@ -1301,6 +1601,9 @@ function registerIpcHandlers() {
       let pkg = '';
       let isPackageExtracted = false;
 
+      const projectTypeInfo = detectProjectType(targetDir);
+      const activeShellDir = getActiveShellDir(targetDir);
+
       const manifestPath = findManifestPath(targetDir);
       const manifestJson = parseManifestJson(manifestPath);
       if (manifestJson) {
@@ -1310,6 +1613,7 @@ function registerIpcHandlers() {
         if (manifestJson.appid) appid = manifestJson.appid;
 
         const androidDistribute = manifestJson['app-plus']?.distribute?.android
+          || manifestJson['app-android']?.distribute
           || manifestJson?.distribute?.android
           || manifestJson?.android;
         const manifestPkg = androidDistribute?.packagename
@@ -1319,6 +1623,8 @@ function registerIpcHandlers() {
           || manifestJson['app-plus']?.packagename
           || manifestJson['app-plus']?.packageName
           || manifestJson['app-plus']?.package_name
+          || manifestJson['app-android']?.packagename
+          || manifestJson['app-android']?.packageName
           || manifestJson?.packagename
           || manifestJson?.packageName
           || manifestJson?.package_name;
@@ -1341,30 +1647,47 @@ function registerIpcHandlers() {
         } catch (e) {}
       }
 
-      // 如果根目录 manifest 仍未提取到，尝试探测 unpackage 目录下打包缓存或导出的 manifest.json
-      if (!pkg && targetDir) {
+      // 如果根目录 manifest 仍未提取到包名或 appid，尝试探测 unpackage 目录下打包缓存或导出的 manifest.json
+      if ((!pkg || appid === '__UNI__CUSTOM') && targetDir) {
         const candidatePaths = [
+          path.join(targetDir, 'unpackage/dist/build/app-android/manifest.json'),
+          path.join(targetDir, 'unpackage/dist/dev/app-android/manifest.json'),
           path.join(targetDir, 'unpackage/dist/build/app-plus/manifest.json'),
           path.join(targetDir, 'unpackage/dist/dev/app-plus/manifest.json'),
-          appid ? path.join(targetDir, `unpackage/resources/${appid}/www/manifest.json`) : null,
+          appid && appid !== '__UNI__CUSTOM' ? path.join(targetDir, `unpackage/resources/${appid}/www/manifest.json`) : null,
         ].filter(Boolean);
 
         for (const cPath of candidatePaths) {
           if (fs.existsSync(cPath)) {
             const subJson = parseManifestJson(cPath);
-            const subDist = subJson?.['app-plus']?.distribute?.android;
-            const subPkg = subDist?.packagename || subDist?.packageName || subDist?.package_name;
-            if (subPkg && typeof subPkg === 'string' && subPkg.trim()) {
-              pkg = subPkg.trim();
-              isPackageExtracted = true;
-              break;
+            if (appid === '__UNI__CUSTOM' && (subJson?.appid || subJson?.id)) {
+              appid = String(subJson.appid || subJson.id).trim();
             }
+            if (!pkg) {
+              const subDist = subJson?.['app-plus']?.distribute?.android || subJson?.['app-android']?.distribute;
+              const subPkg = subDist?.packagename || subDist?.packageName || subDist?.package_name;
+              if (subPkg && typeof subPkg === 'string' && subPkg.trim()) {
+                pkg = subPkg.trim();
+                isPackageExtracted = true;
+              }
+            }
+            if (pkg && appid !== '__UNI__CUSTOM') break;
           }
         }
       }
 
+      // 多级兜底提取 Android 包名（不锁定只读，便于 uni-app x 随时修改）
+      if (!pkg) {
+        const cachedProjPkg = getProjectPackageCache(targetDir);
+        const hxPackName = cachedProjPkg ? '' : readHBuilderXAndroidPackageName(targetDir);
+        const harmonyBundle = (!cachedProjPkg && !hxPackName && projectTypeInfo.isUniAppX)
+          ? (manifestJson?.['app-harmony']?.distribute?.bundleName || '').trim()
+          : '';
+        pkg = cachedProjPkg || hxPackName || harmonyBundle || '';
+      }
+
       if (pkg) {
-        updateShellPackageName(pkg);
+        updateShellPackageName(pkg, activeShellDir);
       }
 
       // 查询该包名是否有历史缓存配置
@@ -1386,27 +1709,29 @@ function registerIpcHandlers() {
       }
       if (!apkName) apkName = `${appName}_v${version}.apk`;
 
-      const certConfig = getSigningConfig(targetDir);
-      const effectiveStoreFile = certConfig.storeFile || pkgCache?.store_file || '';
-      const effectiveStorePassword = certConfig.storePassword || pkgCache?.store_password || '';
-      const effectiveKeyAlias = (certConfig.keyAlias && certConfig.keyAlias !== 'test')
-        ? certConfig.keyAlias
-        : (pkgCache?.key_alias || appid || '');
-      const effectiveKeyPassword = certConfig.keyPassword || pkgCache?.key_password || '';
-      const effectiveSha1 = certConfig.sha1 || pkgCache?.sha1 || '';
+      // 仅优先读取当前项目私有配置或当前包名历史缓存，避免新项目串读上一个旧项目的全局 signing-config.json
+      const projectCertConfig = getProjectSigningConfig(targetDir);
+      const effectiveStoreFile = projectCertConfig?.storeFile || pkgCache?.store_file || '';
+      const effectiveStorePassword = projectCertConfig?.storePassword || pkgCache?.store_password || '';
+      const rawKeyAlias = projectCertConfig?.keyAlias || pkgCache?.key_alias || '';
+      const effectiveKeyAlias = (rawKeyAlias && rawKeyAlias !== 'test')
+        ? rawKeyAlias
+        : (effectiveStoreFile ? (appid || '') : '');
+      const effectiveKeyPassword = projectCertConfig?.keyPassword || pkgCache?.key_password || '';
+      const effectiveSha1 = projectCertConfig?.sha1 || pkgCache?.sha1 || '';
 
       let certResult = { ok: false, sha1: '' };
       if (effectiveStoreFile && effectiveStorePassword) {
-        const certFile = resolveKeystorePath(effectiveStoreFile, targetDir);
+        const certFile = resolveKeystorePath(effectiveStoreFile, targetDir, activeShellDir);
         certResult = extractSha1(certFile, effectiveStorePassword);
       }
       const resolvedSha1 = certResult.sha1 || effectiveSha1 || '';
-      const isDefaultCert = certConfig.isDefault !== undefined
-        ? Boolean(certConfig.isDefault)
+      const isDefaultCert = projectCertConfig?.isDefault !== undefined
+        ? Boolean(projectCertConfig.isDefault)
         : Boolean(pkgCache?.is_default_cert);
 
       const buildStrategy = determineBuildStrategy(targetDir, appid);
-      const existingDist = findSourceDist(targetDir, appid);
+      const existingDist = findSourceDist(targetDir, appid, projectTypeInfo);
       const hasExistingDist = Boolean(existingDist && fs.existsSync(existingDist));
 
       return {
@@ -1427,6 +1752,10 @@ function registerIpcHandlers() {
         is_default_cert: isDefaultCert,
         has_package_cache: Boolean(pkgCache),
         is_uni_app: true,
+        is_uni_app_x: projectTypeInfo.isUniAppX,
+        is_vapor: projectTypeInfo.isVapor,
+        project_type: projectTypeInfo.projectType,
+        project_type_label: projectTypeInfo.label,
       };
     } catch (err) {
       console.error('[ipc] get_project_config error:', err);
@@ -1480,13 +1809,17 @@ function registerIpcHandlers() {
         });
       }
 
+      const projectTypeInfo = detectProjectType(targetDir);
+      const activeShellDir = getActiveShellDir(targetDir);
+
       if (packageName) {
+        saveProjectPackageCache(targetDir, packageName);
         syncPackageNameToManifest(targetDir, packageName);
-        updateShellPackageName(packageName);
+        updateShellPackageName(packageName, activeShellDir);
       }
 
       if (appName) {
-        const stringsXmlPath = path.join(SHELL_DIR, 'app/src/main/res/values/strings.xml');
+        const stringsXmlPath = path.join(activeShellDir, 'app/src/main/res/values/strings.xml');
         if (fs.existsSync(stringsXmlPath)) {
           fs.writeFileSync(
             stringsXmlPath,
@@ -1495,8 +1828,8 @@ function registerIpcHandlers() {
         }
       }
 
-      if (appkey) {
-        const manifestXml = path.join(SHELL_DIR, 'app/src/main/AndroidManifest.xml');
+      if (appkey && !projectTypeInfo.isUniAppX) {
+        const manifestXml = path.join(activeShellDir, 'app/src/main/AndroidManifest.xml');
         if (fs.existsSync(manifestXml)) {
           let xml = fs.readFileSync(manifestXml, 'utf8');
           xml = xml.replace(
@@ -1551,13 +1884,17 @@ function registerIpcHandlers() {
       const base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '');
       const buffer = Buffer.from(base64Data, 'base64');
 
-      const targetPaths = [
-        path.join(SHELL_DIR, 'app/src/main/res/drawable-xxhdpi/icon.png'),
-        path.join(SHELL_DIR, 'app/src/main/res/drawable/icon.png'),
-        path.join(SHELL_DIR, 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png'),
-      ];
+      const activeShellDir = targetDir ? getActiveShellDir(targetDir) : SHELL_DIR;
+      const isUniAppX = targetDir ? detectProjectType(targetDir).isUniAppX : false;
+      const targetPaths = isUniAppX
+        ? [path.join(activeShellDir, 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png')]
+        : [
+            path.join(activeShellDir, 'app/src/main/res/drawable-xxhdpi/icon.png'),
+            path.join(activeShellDir, 'app/src/main/res/drawable/icon.png'),
+            path.join(activeShellDir, 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png'),
+          ];
       if (targetDir) {
-        targetPaths.push(path.join(targetDir, 'src/static/logo.png'));
+        targetPaths.push(path.join(targetDir, isUniAppX ? 'static/logo.png' : 'src/static/logo.png'));
       }
 
       for (const target of targetPaths) {
@@ -1566,8 +1903,10 @@ function registerIpcHandlers() {
         fs.writeFileSync(target, buffer);
       }
 
-      cleanStretchedSplash();
-      if (targetDir) applyFastSplashScreen(targetDir);
+      if (!isUniAppX) {
+        cleanStretchedSplash();
+        if (targetDir) applyFastSplashScreen(targetDir);
+      }
       return { success: true };
     } catch (err) {
       console.error('[ipc] upload_project_icon error:', err);

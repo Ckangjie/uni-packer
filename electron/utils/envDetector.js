@@ -308,6 +308,101 @@ function detectShellDir(workbenchDir = process.cwd()) {
 }
 
 /**
+ * 自动检测 uni-app x (Vapor) Android 宿主壳工程路径
+ */
+function detectUniAppXShellDir(workbenchDir = process.cwd()) {
+  const candidates = [];
+
+  const envShell = cleanPath(process.env.UNIAPPX_SHELL_DIR);
+  if (envShell && fs.existsSync(envShell)) {
+    candidates.push(envShell);
+  }
+
+  const cfgPath = path.join(workbenchDir, '.shellrc.json');
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (cfg.uniappxShellDir && fs.existsSync(cfg.uniappxShellDir)) {
+        candidates.push(cfg.uniappxShellDir);
+      }
+    } catch (e) {}
+  }
+
+  const shellNames = ['uniappx-vapor-shell', 'uniappx-minimal-shell'];
+  for (const name of shellNames) {
+    candidates.push(path.resolve(workbenchDir, `../${name}`));
+    candidates.push(path.resolve(workbenchDir, `../../${name}`));
+    candidates.push(path.resolve(workbenchDir, `../android-shell/${name}`));
+    candidates.push(path.resolve(workbenchDir, `./android-shell/${name}`));
+    candidates.push(path.resolve(workbenchDir, `./${name}`));
+  }
+
+  const drives = ['D', 'C', 'E'];
+  for (const d of drives) {
+    for (const name of shellNames) {
+      candidates.push(`${d}:/android-shell/${name}`);
+    }
+  }
+  const userProfile = process.env['USERPROFILE'] || process.env.HOME || '';
+  if (userProfile) {
+    for (const name of shellNames) {
+      candidates.push(path.join(userProfile, `android-shell/${name}`));
+    }
+  }
+
+  for (const cPath of candidates) {
+    if (fs.existsSync(cPath)) {
+      const hasApp = fs.existsSync(path.join(cPath, 'app'));
+      const hasUniAppX = fs.existsSync(path.join(cPath, 'uniappx'));
+      const hasGradle =
+        fs.existsSync(path.join(cPath, 'build.gradle')) ||
+        fs.existsSync(path.join(cPath, 'settings.gradle'));
+      if (hasApp && hasUniAppX && hasGradle) {
+        return {
+          ok: true,
+          path: path.normalize(cPath),
+        };
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    path: path.normalize('D:/android-shell/uniappx-vapor-shell'),
+    error: '未找到有效 uni-app x 宿主壳工程目录',
+  };
+}
+
+/**
+ * 自动检测 uni-app x 壳工程核心 AAR 依赖库
+ */
+function detectUniAppXAar(uniappxShellDir = '') {
+  if (!uniappxShellDir || !fs.existsSync(uniappxShellDir)) {
+    return { ok: false, isMissing: true, files: [], count: 0, path: '' };
+  }
+
+  const libsDir = path.join(uniappxShellDir, 'uniappx/libs');
+  if (!fs.existsSync(libsDir)) {
+    return { ok: false, isMissing: true, files: [], count: 0, path: libsDir };
+  }
+
+  try {
+    const files = fs.readdirSync(libsDir).filter((f) => f.endsWith('.aar') || f.endsWith('.jar'));
+    const hasCore = files.some((f) => f.includes('app-runtime-') || f.includes('uts-runtime-'));
+    const isOk = files.length > 0 && hasCore;
+    return {
+      ok: isOk,
+      isMissing: !isOk,
+      files,
+      count: files.length,
+      path: path.normalize(libsDir),
+    };
+  } catch (e) {
+    return { ok: false, isMissing: true, files: [], count: 0, path: libsDir };
+  }
+}
+
+/**
  * 自动检测 Gradle 命令或 Gradlew Wrapper
  */
 function detectGradle(shellDir = '') {
@@ -407,14 +502,19 @@ function syncLocalProperties(shellDir, sdkPath) {
 function detectAllEnv(workbenchDir = process.cwd()) {
   const shell = detectShellDir(workbenchDir);
   const shellDir = shell.path;
+  const uniappxShell = detectUniAppXShellDir(workbenchDir);
 
   const jdk = detectJdk();
   const sdk = detectAndroidSdk(shellDir);
   const gradle = detectGradle(shellDir);
   const aar = detectAar(shellDir);
+  const uniappxAar = detectUniAppXAar(uniappxShell.path);
 
   if (shell.ok && sdk.ok) {
     syncLocalProperties(shellDir, sdk.path);
+  }
+  if (uniappxShell.ok && sdk.ok) {
+    syncLocalProperties(uniappxShell.path, sdk.path);
   }
 
   const overallOk = Boolean(jdk.ok && sdk.ok && shell.ok && gradle.ok && aar.ok);
@@ -426,6 +526,8 @@ function detectAllEnv(workbenchDir = process.cwd()) {
     shell,
     gradle,
     aar,
+    uniappxShell,
+    uniappxAar,
   };
 }
 
@@ -433,8 +535,10 @@ module.exports = {
   detectJdk,
   detectAndroidSdk,
   detectShellDir,
+  detectUniAppXShellDir,
   detectGradle,
   detectAar,
+  detectUniAppXAar,
   syncLocalProperties,
   detectAllEnv,
 };

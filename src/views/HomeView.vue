@@ -202,6 +202,8 @@ const envData = reactive({
   shell: { ok: false, path: '' },
   gradle: { ok: false, path: '' },
   aar: { ok: false, files: [] },
+  uniappxShell: { ok: false, path: '' },
+  uniappxAar: { ok: false, count: 0 },
   overallOk: false
 })
 
@@ -221,13 +223,17 @@ const packConfig = reactive({
   apkName: '',
   isDefaultCert: false,
   isUniApp: true,
+  isUniAppX: false,
+  isVapor: false,
+  projectType: 'uni-app',
+  projectTypeLabel: 'uni-app',
   packType: 'release'
 })
 
 const savedConfigSnapshot = ref('')
 
 function extractConfigSnapshot() {
-  const { isPackageExtracted, isUniApp, ...rest } = packConfig
+  const { isPackageExtracted, isUniApp, isUniAppX, isVapor, projectType, projectTypeLabel, ...rest } = packConfig
   return JSON.stringify(rest)
 }
 
@@ -243,10 +249,11 @@ const isConfigSaved = computed(() => {
 const canBuild = computed(() => {
   if (packConfig.isUniApp === false) return false
   const effectiveKeyPassword = packConfig.keyPassword?.trim() || packConfig.storePassword?.trim()
+  const isAppKeyReady = packConfig.isUniAppX ? true : Boolean(packConfig.appKey?.trim())
   return Boolean(
     packConfig.projectDir?.trim() &&
     packConfig.packageName?.trim() &&
-    packConfig.appKey?.trim() &&
+    isAppKeyReady &&
     packConfig.storeFile?.trim() &&
     packConfig.storePassword?.trim() &&
     packConfig.keyAlias?.trim() &&
@@ -344,6 +351,8 @@ async function loadEnvData() {
       envData.shell = data.shell ?? { ok: false, path: '' }
       envData.gradle = data.gradle ?? { ok: false, path: '' }
       envData.aar = data.aar ?? { ok: false, files: [] }
+      envData.uniappxShell = data.uniappxShell ?? { ok: false, path: '' }
+      envData.uniappxAar = data.uniappxAar ?? { ok: false, count: 0 }
       envData.overallOk = Boolean(data.overall_ok)
       showToast('✅ 底层环境探测已刷新')
     }
@@ -405,6 +414,10 @@ async function loadConfigData(targetDir = '') {
     const data = await fetchProjectConfig(pDir)
     if (data && data.is_uni_app === false) {
       packConfig.isUniApp = false
+      packConfig.isUniAppX = false
+      packConfig.isVapor = false
+      packConfig.projectType = 'uni-app'
+      packConfig.projectTypeLabel = 'uni-app'
       packConfig.projectDir = pDir
       packConfig.appName = ''
       packConfig.versionName = ''
@@ -441,6 +454,10 @@ async function loadConfigData(targetDir = '') {
       packConfig.appKey = data.app_key ?? ''
       packConfig.isDefaultCert = Boolean(data.is_default_cert)
       packConfig.packType = data.pack_type || 'release'
+      packConfig.isUniAppX = Boolean(data.is_uni_app_x)
+      packConfig.isVapor = Boolean(data.is_vapor)
+      packConfig.projectType = data.project_type || 'uni-app'
+      packConfig.projectTypeLabel = data.project_type_label || 'uni-app'
 
       const isDifferentProject = oldPkg && oldPkg !== newPkg
       if (isDifferentProject) {

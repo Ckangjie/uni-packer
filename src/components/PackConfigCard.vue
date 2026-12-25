@@ -10,8 +10,9 @@
       <div class="project-picker-box">
         <div class="picker-header flex justify-between items-center mb-1.5">
           <div class="picker-label-wrap flex items-center gap-2">
-            <label>📁 目标 uni-app 项目目录</label>
+            <label>📁 目标 uni-app / uni-app x 项目目录</label>
             <span v-if="modelValue.projectDir && modelValue.isUniApp === false" class="tag-not-uniapp">非 uni-app 工程</span>
+            <span v-else-if="modelValue.projectDir && modelValue.isUniAppX" class="badge badge-ok badge-sm">{{ modelValue.projectTypeLabel || 'uni-app x' }}</span>
           </div>
           <span class="picker-tip">自动识别包管理器</span>
         </div>

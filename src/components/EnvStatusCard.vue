@@ -138,6 +138,19 @@
           </span>
         </div>
       </div>
+
+      <!-- uni-app x (Vapor) 宿主壳工程 -->
+      <div class="status-item flex justify-between items-center p-2.5 gap-3">
+        <div class="status-info min-w-0 flex-1">
+          <div class="status-label">uni-app x 宿主壳工程 (Vapor)</div>
+          <div class="status-detail" :title="envData?.uniappxShell?.path">
+            {{ envData?.uniappxShell?.ok ? `${envData.uniappxShell.path} (${envData?.uniappxAar?.count ?? 0} AAR)` : '未检测到 uni-app x 壳工程目录' }}
+          </div>
+        </div>
+        <span :class="['badge', envData?.uniappxShell?.ok && envData?.uniappxAar?.ok ? 'badge-ok' : 'badge-warn']">
+          {{ envData?.uniappxShell?.ok && envData?.uniappxAar?.ok ? '就绪' : '未配置' }}
+        </span>
+      </div>
     </div>
   </div>
 </template>
