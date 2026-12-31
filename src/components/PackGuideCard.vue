@@ -151,7 +151,7 @@
 
           • <b>版本严格对齐</b>：下载的 uni-app x Android 离线 SDK 版本号必须与本机 HBuilderX 版本一致（例如 <code>5.39.x</code>），否则易出现运行时闪退或编译异常；<br />
           • <b>Android 包名获取机制</b>：uni-app x 官方规范不在 <code>manifest.json</code> 中存储 Android 包名，工作台按「工作台项目路径缓存 → HBuilderX 本地云打包记忆 → 鸿蒙 <code>bundleName</code> 预填 → 手动输入」4 级自动提取，且不会污染原项目 <code>manifest.json</code>；<br />
-          • <b>自定义基座规范</b>：自定义基座统一输出至 <code>unpackage/debug/android_debug.apk</code>，在 HBuilderX 运行到真机时勾选「使用自定义基座」即可联调；<br />
+          • <b>自定义基座规范</b>：自定义基座统一输出至 <code>unpackage/debug/</code>，按项目类型自动命名（传统 uni-app / VDOM 为 <code>android_debug.apk</code>，uni-app x Vapor 为 <code>android_debug_vapor.apk</code>），在 HBuilderX 运行到真机时勾选「使用自定义基座」即可联调；<br />
           • <b>WGT 热更新包（🔥 WGT）</b>：免 Gradle、免签名证书、秒级输出至 <code>dist/*.wgt</code>。传统 uni-app 采用 ZIP 打包；uni-app x 仅 <b>Vapor 蒸汽模式</b>支持通过 HBuilderX CLI 生成 zstd 格式 WGT（VDOM 模式不支持）。
         </div>
       </details>

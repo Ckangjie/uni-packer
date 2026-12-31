@@ -225,7 +225,7 @@
             v-if="modelValue.packType === 'custom_base'"
             type="text"
             class="form-control mono-input input-readonly"
-            value="android_debug.apk"
+            :value="modelValue.isUniAppX && modelValue.isVapor ? 'android_debug_vapor.apk' : 'android_debug.apk'"
             readonly
           />
           <input
