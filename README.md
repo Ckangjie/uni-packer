@@ -37,7 +37,7 @@
   - 底层双壳隔离（传统 `uniapp-minimal-shell` 与 `uniappx-vapor-shell` 独立运行），互不干扰。
 - 🛠️ **三构建模式（正式包 / 自定义基座 / WGT 热更新包）**：
   - **正式包（Release）**：全自动化编译、签名并归档至 `dist/*.apk`；
-  - **自定义基座（Custom Base）**：一键生成调试基座并输出至 `unpackage/debug/android_debug.apk`（uni-app x Vapor 自动输出 `android_debug_vapor.apk`），无缝对接 HBuilderX 真机调试；
+  - **自定义基座（Custom Base）**：一键生成调试基座并统一输出至 `unpackage/debug/android_debug.apk`，无缝对接 HBuilderX 真机调试；
   - **WGT 热更新包（🔥 WGT）**：免 Gradle、免证书、免壳工程，秒级输出至 `dist/*.wgt`（传统 uni-app 为 ZIP，uni-app x 仅 Vapor 模式支持 zstd 格式）。
 - 🛠️ **底层环境智能诊断与国内镜像自愈**：
   - 自动嗅探 JDK 17、Android SDK、Gradle 8.0 及 DCloud 基座 AAR 26 个核心依赖包；

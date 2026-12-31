@@ -1235,14 +1235,13 @@ async function runBuildPipeline(sender, params) {
     emitWgtDone(false, strategy.message);
     return;
   }
-  const customBaseApkName = isUniAppX && isVapor ? 'android_debug_vapor.apk' : 'android_debug.apk';
+  const customBaseApkName = 'android_debug.apk';
 
   const isCustomBase = Boolean(
     params?.pack_type === 'custom_base' ||
     params?.packType === 'custom_base' ||
     params?.apk_name === 'android_debug.apk' ||
-    params?.apk_name === 'android_debug_vapor.apk' ||
-    (params?.apk_name && /android_debug(_vapor)?\.apk$/i.test(params.apk_name))
+    (params?.apk_name && params.apk_name.toLowerCase().endsWith('android_debug.apk'))
   );
   const packModeText = isCustomBase
     ? `🛠️ 自定义基座 (${customBaseApkName})`
