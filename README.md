@@ -32,9 +32,13 @@
 ## ✨ 核心特性
 
 - 🚀 **零 Android Studio 依赖**：无需安装或打开 AS，后台无头直接调度 Gradle 守护进程完成编译。
-- 🛠️ **双构建模式（正式包 / 自定义基座）**：
+- 🧩 **双引擎自动识别（uni-app / uni-app x Vapor）**：
+  - 自动根据 `App.uvue` 与 `manifest.json` 区分传统 `uni-app` 与 `uni-app x (Vapor)`；
+  - 底层双壳隔离（传统 `uniapp-minimal-shell` 与 `uniappx-vapor-shell` 独立运行），互不干扰。
+- 🛠️ **三构建模式（正式包 / 自定义基座 / WGT 热更新包）**：
   - **正式包（Release）**：全自动化编译、签名并归档至 `dist/*.apk`；
-  - **自定义基座（Custom Base）**：一键生成调试基座并精准输出至 `unpackage/debug/android_debug.apk`，无缝对接 HBuilderX 真机运行调试。
+  - **自定义基座（Custom Base）**：一键生成调试基座并输出至 `unpackage/debug/android_debug.apk`（uni-app x Vapor 自动输出 `android_debug_vapor.apk`），无缝对接 HBuilderX 真机调试；
+  - **WGT 热更新包（🔥 WGT）**：免 Gradle、免证书、免壳工程，秒级输出至 `dist/*.wgt`（传统 uni-app 为 ZIP，uni-app x 仅 Vapor 模式支持 zstd 格式）。
 - 🛠️ **底层环境智能诊断与国内镜像自愈**：
   - 自动嗅探 JDK 17、Android SDK、Gradle 8.0 及 DCloud 基座 AAR 26 个核心依赖包；
   - 提供华为云 JDK、Adoptium、腾讯云 Gradle 镜像以及定制 Android SDK MVP 套件的一键下载与静默配置。
@@ -154,6 +158,22 @@ DCloud 原生安全校验机制要求以下三者必须 **100% 保持一致**：
 ### 2. JDK 推荐版本
 本项目推荐使用 **JDK 17**。请避免使用 JDK 21+（可能会导致 Gradle 8.0 报 `Unsupported class file major version 65` 兼容性错误）。
 
+### 3. 外置双壳工程说明（`uniapp-minimal-shell` 与 `uniappx-vapor-shell`）
+
+为了避免上百 MB 的二进制 `.aar` 与 Gradle 编译产物污染 Git 仓库、同时避免便携版 `UniOfflinePack.exe`（asar 只读）体积膨胀及无法直接编译，**Android 原生宿主壳工程统一放在本仓库外部同级目录**，按需依赖、独立升级：
+
+| 打包场景 | 依赖的外置壳工程 | 默认探测路径 / 自定义方式 |
+| --- | --- | --- |
+| **传统 uni-app（正式包 / 基座）** | `uniapp-minimal-shell`（Gradle 8.x + 5+App AAR） | 同级目录或 `D:\android-shell\uniapp-minimal-shell`<br>支持环境变量 `ANDROID_SHELL_DIR` 或 `.shellrc.json` 中的 `shellDir` |
+| **uni-app x Vapor（正式包 / 基座）** | `uniappx-vapor-shell`（Gradle 9.2.1 + Kotlin 2.2.0 + Vapor AAR） | 同级目录或 `D:\android-shell\uniappx-vapor-shell`<br>支持环境变量 `UNIAPPX_SHELL_DIR` 或 `.shellrc.json` 中的 `uniappxShellDir` |
+| **WGT 热更新包（uni-app / uni-app x Vapor）** | **不依赖任何壳工程** | 免 Gradle、免签名证书，直接归档至 `dist/*.wgt` |
+
+> 💡 **uni-app x 专项说明**：
+> - **非强依赖**：若仅打包传统 uni-app 或 WGT，无需配置 `uniappx-vapor-shell`，不影响工作台启动与原有功能；换机器打 uni-app x APK 时，需将 `uniappx-vapor-shell` 一并放到同级目录（或通过上述路径配置指定）。
+> - **版本严格对齐**：`uniappx-vapor-shell` 中的离线 SDK 版本必须与本机 HBuilderX 版本一致（如 `5.39.x`），且 Android SDK 需包含 `platforms;android-36` 与 `build-tools;36.0.0`。
+> - **包名提取机制**：uni-app x 官方 `manifest.json` 不存 Android 包名，工作台按「项目路径缓存 → HBuilderX 本地云打包记忆 → 鸿蒙 `bundleName` 预填 → 手动输入」4 级自动获取，不会污染原项目 `manifest.json`。
+> - **AppKey 与 WGT 边界**：uni-app x 离线打包可不填传统 `dcloud_appkey`；WGT 热更新仅支持传统 uni-app 与 uni-app x 的 **Vapor 蒸汽模式**（VDOM 模式不支持）。
+
 ---
 
 ## 📂 目录结构说明
@@ -161,13 +181,11 @@ DCloud 原生安全校验机制要求以下三者必须 **100% 保持一致**：
 ```text
 uniapp-pack-desktop/
 ├── electron/                 # Electron 主进程模块
-│   ├── main.js               # 主进程入口：生命周期、IPC 通道、构建调度
+│   ├── main.js               # 主进程入口：生命周期、IPC 通道、双引擎/WGT 构建调度
 │   ├── preload.js            # 预加载脚本：暴露安全的 contextBridge
-│   └── utils/                # 环境探测器、清单解析器与下载引擎
-├── shell/                    # Android 原生离线打包宿主工程
-│   ├── app/                  # Android 原生 app 模块 (含 26 个 DCloud 基座 AAR)
-│   ├── gradlew.bat           # Windows Gradle Wrapper 启动脚本
-│   └── build.gradle          # Gradle 顶层构建脚本
+│   └── utils/                # 双壳环境探测器、清单解析器与下载引擎
+├── ../uniapp-minimal-shell/  # [外置] 传统 uni-app Android 宿主壳工程（按需依赖，不入本仓库）
+├── ../uniappx-vapor-shell/   # [外置] uni-app x (Vapor) Android 宿主壳工程（按需依赖，不入本仓库）
 ├── src/                      # Vue 3 前端渲染进程
 │   ├── api/                  # 前端 IPC 通信契约封装
 │   ├── components/           # 页面复用组件 (配置表单、终端日志、环境看板、避坑指南)
